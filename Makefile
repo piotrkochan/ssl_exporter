@@ -94,4 +94,7 @@ e2e:
 	@chmod +x e2e/run.sh
 	@e2e/run.sh
 
-.PHONY: all style test cover format vet build docker snapshot release clean e2e helm-docs helm-test manifests
+bumpgo:
+	@python3 scripts/bumpgo.py
+
+.PHONY: all style test cover format vet build docker snapshot release clean e2e helm-docs helm-test manifests bumpgo
