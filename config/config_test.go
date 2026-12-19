@@ -66,6 +66,9 @@ func TestKubernetesSecretLabelsConfig(t *testing.T) {
 		{"null", "null", ""},
 		{"duplicate output", "{app: env, environment: env}", "duplicate or reserved"},
 		{"empty source", "{'': env}", "source label key"},
+		{"invalid source", "{'bad key': env}", "invalid source label key"},
+		{"invalid prefix", "{'Bad.example/name': app}", "invalid source label key"},
+		{"extra slash", "{'example.com/app/name': app}", "invalid source label key"},
 		{"empty output", "{app: ''}", "invalid metric label"},
 		{"invalid output", "{app: app-name}", "invalid metric label"},
 		{"numeric output", "{app: 123}", "invalid metric label"},
@@ -73,7 +76,7 @@ func TestKubernetesSecretLabelsConfig(t *testing.T) {
 		{"list instead of mapping", "[env, app]", "cannot unmarshal"},
 		{"duplicate source", "{app: first, app: second}", "already defined"},
 	}
-	for _, label := range []string{"namespace", "secret", "key", "serial_no", "issuer_cn", "cn", "dnsnames", "ips", "emails", "ou"} {
+	for _, label := range KubernetesCertificateLabels() {
 		tests = append(tests, struct{ name, mapping, want string }{
 			"reserved " + label, "{app: " + label + "}", "duplicate or reserved",
 		})

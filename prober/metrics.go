@@ -402,15 +402,12 @@ func collectKeystoreMetrics(logger *slog.Logger, files []string, registry *prome
 }
 
 func collectKubernetesSecretMetrics(secrets []kubernetesSecret, secretLabels config.SecretLabels, registry *prometheus.Registry) error {
-	if err := secretLabels.Validate(); err != nil {
-		return err
-	}
 	labelKeys := make([]string, 0, len(secretLabels))
 	for key := range secretLabels {
 		labelKeys = append(labelKeys, key)
 	}
 	sort.Strings(labelKeys)
-	labelNames := []string{"namespace", "secret", "key", "serial_no", "issuer_cn", "cn", "dnsnames", "ips", "emails", "ou"}
+	labelNames := config.KubernetesCertificateLabels()
 	for _, key := range labelKeys {
 		labelNames = append(labelNames, secretLabels[key])
 	}
@@ -431,7 +428,11 @@ func collectKubernetesSecretMetrics(secrets []kubernetesSecret, secretLabels con
 			labelNames,
 		)
 	)
-	registry.MustRegister(kubernetesNotAfter, kubernetesNotBefore)
+	for _, metric := range []*prometheus.GaugeVec{kubernetesNotAfter, kubernetesNotBefore} {
+		if err := registry.Register(metric); err != nil {
+			return err
+		}
+	}
 
 	for _, secret := range secrets {
 		for _, key := range []string{"tls.crt", "ca.crt"} {

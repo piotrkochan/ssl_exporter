@@ -69,9 +69,6 @@ func probeKubernetes(ctx context.Context, target string, module config.Module, r
 
 	ns := parts[0]
 	name := parts[1]
-	if err := module.Kubernetes.SecretLabels.Validate(); err != nil {
-		return err
-	}
 
 	// Listing one namespace only needs permissions for that namespace.
 	// For glob or escaped patterns, list all namespaces and filter below.

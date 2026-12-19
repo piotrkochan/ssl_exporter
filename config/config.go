@@ -13,6 +13,7 @@ import (
 	pconfig "github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
 	yaml "gopkg.in/yaml.v3"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 )
 
 var (
@@ -260,10 +261,15 @@ func (labels *SecretLabels) UnmarshalYAML(unmarshal func(interface{}) error) err
 	return nil
 }
 
-// Validate rejects invalid, duplicate or reserved metric label names.
+// KubernetesCertificateLabels returns the built-in labels in metric value order.
+func KubernetesCertificateLabels() []string {
+	return []string{"namespace", "secret", "key", "serial_no", "issuer_cn", "cn", "dnsnames", "ips", "emails", "ou"}
+}
+
+// Validate checks Secret label keys and their destination metric labels.
 func (labels SecretLabels) Validate() error {
 	used := map[string]bool{}
-	for _, name := range []string{"namespace", "secret", "key", "serial_no", "issuer_cn", "cn", "dnsnames", "ips", "emails", "ou"} {
+	for _, name := range KubernetesCertificateLabels() {
 		used[name] = true
 	}
 	keys := make([]string, 0, len(labels))
@@ -273,8 +279,8 @@ func (labels SecretLabels) Validate() error {
 	sort.Strings(keys)
 	for _, key := range keys {
 		name := labels[key]
-		if key == "" {
-			return fmt.Errorf("secret_labels: source label key must not be empty")
+		if problems := content.IsLabelKey(key); len(problems) > 0 {
+			return fmt.Errorf("secret_labels: invalid source label key %q: %s", key, strings.Join(problems, ", "))
 		}
 		if !model.LegacyValidation.IsValidLabelName(name) || strings.HasPrefix(name, "__") {
 			return fmt.Errorf("secret_labels: invalid metric label name %q", name)
