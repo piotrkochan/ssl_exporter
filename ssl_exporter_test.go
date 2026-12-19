@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"log/slog"
 	"net"
@@ -9,10 +10,13 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/piotrkochan/ssl_exporter/v2/config"
+	"github.com/piotrkochan/ssl_exporter/v2/prober"
 	"github.com/piotrkochan/ssl_exporter/v2/test"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 func startSNICaptureTLSServer(t *testing.T) (addr string, seen <-chan string, stop func()) {
@@ -409,4 +413,64 @@ func probe(target, module string, conf *config.Config) (*httptest.ResponseRecord
 
 func newTestLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stdout, nil))
+}
+
+func TestProbeTimeout(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		module time.Duration
+		header string
+		want   time.Duration
+	}{
+		{"default", 0, "", 10 * time.Second},
+		{"module only", time.Minute, "", time.Minute},
+		{"scrape only", 0, "30", 29500 * time.Millisecond},
+		{"shorter module", time.Second, "10", time.Second},
+		{"equal limits", 10 * time.Second, "10", 9500 * time.Millisecond},
+		{"short scrape", time.Minute, "0.25", 225 * time.Millisecond},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := probeTimeout(tt.module, tt.header)
+			if err != nil || got != tt.want {
+				t.Fatalf("got %v, %v, want %v", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestInvalidScrapeTimeout(t *testing.T) {
+	for _, value := range []string{"bad", "0", "-1", "NaN", "+Inf", "1e20", "1e-12"} {
+		req := httptest.NewRequest(http.MethodGet, "/probe?target=localhost:443", nil)
+		req.Header.Set("X-Prometheus-Scrape-Timeout-Seconds", value)
+		rr := httptest.NewRecorder()
+		probeHandler(newTestLogger(), rr, req, config.DefaultConfig)
+		if rr.Code != http.StatusBadRequest {
+			t.Errorf("header %q: got HTTP %d, want 400", value, rr.Code)
+		}
+	}
+}
+
+func TestProbeReportsTimeoutBeforeScrapeEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		prober.Probers["slow"] = func(ctx context.Context, _ *slog.Logger, _ string, _ config.Module, _ *prometheus.Registry) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		defer delete(prober.Probers, "slow")
+		conf := &config.Config{Modules: map[string]config.Module{
+			"slow": {Prober: "slow", Timeout: time.Minute},
+		}}
+		req := httptest.NewRequest(http.MethodGet, "/probe?module=slow&target=example.com", nil)
+		req.Header.Set("X-Prometheus-Scrape-Timeout-Seconds", "5")
+		rr := httptest.NewRecorder()
+		start := time.Now()
+		probeHandler(newTestLogger(), rr, req, conf)
+		if elapsed := time.Since(start); elapsed != 4500*time.Millisecond {
+			t.Errorf("probe took %v, want 4.5s", elapsed)
+		}
+		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "ssl_probe_success 0") ||
+			!strings.Contains(rr.Body.String(), `ssl_probe_error{reason="timeout"} 1`) {
+			t.Fatalf("unexpected response: HTTP %d\n%s", rr.Code, rr.Body.String())
+		}
+	})
 }

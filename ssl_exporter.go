@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -26,6 +27,28 @@ const (
 	namespace = "ssl"
 )
 
+func probeTimeout(moduleTimeout time.Duration, header string) (time.Duration, error) {
+	if header == "" {
+		if moduleTimeout > 0 {
+			return moduleTimeout, nil
+		}
+		return 10 * time.Second, nil
+	}
+
+	seconds, err := strconv.ParseFloat(header, 64)
+	if err != nil || math.IsNaN(seconds) || seconds < 1e-9 || seconds >= float64(math.MaxInt64)/float64(time.Second) {
+		return 0, fmt.Errorf("invalid X-Prometheus-Scrape-Timeout-Seconds header")
+	}
+
+	// Leave time to encode and send the metrics, even on short scrapes.
+	scrape := time.Duration(seconds * float64(time.Second))
+	timeout := scrape - min(scrape/10, 500*time.Millisecond)
+	if moduleTimeout > 0 {
+		timeout = min(timeout, moduleTimeout)
+	}
+	return timeout, nil
+}
+
 func probeHandler(logger *slog.Logger, w http.ResponseWriter, r *http.Request, conf *config.Config) {
 	moduleName := r.URL.Query().Get("module")
 	if moduleName == "" {
@@ -41,26 +64,10 @@ func probeHandler(logger *slog.Logger, w http.ResponseWriter, r *http.Request, c
 		return
 	}
 
-	timeout := module.Timeout
-	if timeout == 0 {
-		// The following timeout block was taken wholly from the blackbox exporter
-		//   https://github.com/prometheus/blackbox_exporter/blob/master/main.go
-		var timeoutSeconds float64
-		if v := r.Header.Get("X-Prometheus-Scrape-Timeout-Seconds"); v != "" {
-			var err error
-			timeoutSeconds, err = strconv.ParseFloat(v, 64)
-			if err != nil {
-				http.Error(w, fmt.Sprintf("Failed to parse timeout from Prometheus header: %s", err), http.StatusInternalServerError)
-				return
-			}
-		} else {
-			timeoutSeconds = 10
-		}
-		if timeoutSeconds == 0 {
-			timeoutSeconds = 10
-		}
-
-		timeout = time.Duration((timeoutSeconds) * 1e9)
+	timeout, err := probeTimeout(module.Timeout, r.Header.Get("X-Prometheus-Scrape-Timeout-Seconds"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
@@ -131,7 +138,7 @@ func probeHandler(logger *slog.Logger, w http.ResponseWriter, r *http.Request, c
 	probeLogger := logger.With("target", target, "prober", module.Prober, "timeout", timeout)
 
 	start := time.Now()
-	err := probeFunc(ctx, probeLogger, target, module, registry)
+	err = probeFunc(ctx, probeLogger, target, module, registry)
 	probeDuration.Set(time.Since(start).Seconds())
 	if err != nil {
 		reason := probeErrorReason(err, module.Prober)

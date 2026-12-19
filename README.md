@@ -552,7 +552,9 @@ prober: <prober_string>
 # If omitted, then the 'target' query parameter is required.
 target: <string>
 
-# How long the probe will wait before giving up.
+# The probe stops at the module timeout or the Prometheus scrape timeout,
+# whichever comes first. The exporter reserves 10% of the scrape timeout
+# (up to 500 ms) to send the response. If neither timeout is set, it uses 10s.
 [ timeout: <duration> ]
 
 # Configuration for TLS
