@@ -28,7 +28,7 @@ func ProbeFile(ctx context.Context, logger *slog.Logger, target string, module c
 		if len(files) == 0 {
 			errCh <- fmt.Errorf("No files found")
 		} else {
-			errCh <- collectFileMetrics(logger, files, registry)
+			errCh <- collectFileMetrics(logger, files, registry, module.Metrics)
 		}
 	}()
 

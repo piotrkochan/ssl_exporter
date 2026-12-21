@@ -1,6 +1,7 @@
 package prober
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -22,43 +23,48 @@ const (
 	namespace = "ssl"
 )
 
-func collectConnectionStateMetrics(state tls.ConnectionState, registry *prometheus.Registry, ocspSource config.OCSPSource) error {
+func gauge(reg *prometheus.Registry, name, help string, value float64) {
+	g := prometheus.NewGauge(prometheus.GaugeOpts{Name: "ssl_" + name, Help: help})
+	g.Set(value)
+	reg.MustRegister(g)
+}
+
+func boolValue(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func collectConnectionStateMetrics(state tls.ConnectionState, registry *prometheus.Registry, ocspSource config.OCSPSource, opts config.Metrics, source string) error {
 	if err := collectTLSVersionMetrics(state.Version, registry); err != nil {
 		return err
 	}
 
-	if err := collectCipherMetrics(state.CipherSuite, registry); err != nil {
+	if err := collectCipherMetrics(state.CipherSuite, registry, opts); err != nil {
 		return err
 	}
 
-	if err := collectKeyExchangeMetrics(state.CurveID, registry); err != nil {
+	if err := collectKeyExchangeMetrics(state.CurveID, registry, opts); err != nil {
 		return err
 	}
 
-	if err := collectCertificateMetrics(state.PeerCertificates, registry); err != nil {
+	if err := collectCertificateMetrics(state.PeerCertificates, registry, opts, source); err != nil {
 		return err
 	}
 
-	if err := collectVerifiedChainMetrics(state.VerifiedChains, registry); err != nil {
+	if err := collectVerifiedChainMetrics(state.VerifiedChains, registry, opts, source); err != nil {
 		return err
 	}
 
 	if ocspSource.UsesTLS() {
-		return collectOCSPMetrics(state.OCSPResponse, registry)
+		return collectOCSPMetrics(state.OCSPResponse, registry, opts)
 	}
 
 	return nil
 }
 
-func collectKeyExchangeMetrics(curveID tls.CurveID, registry *prometheus.Registry) error {
-	g := prometheus.NewGaugeVec(
-		prometheus.GaugeOpts{
-			Name: prometheus.BuildFQName(namespace, "", "tls_key_exchange"),
-			Help: "The key exchange mechanism used for the TLS connection",
-		},
-		[]string{"key_exchange", "post_quantum"},
-	)
-	registry.MustRegister(g)
+func collectKeyExchangeMetrics(curveID tls.CurveID, registry *prometheus.Registry, opts config.Metrics) error {
 	pq := "false"
 	switch curveID {
 	case tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024:
@@ -68,19 +74,21 @@ func collectKeyExchangeMetrics(curveID tls.CurveID, registry *prometheus.Registr
 	if curveID == 0 {
 		curveName = "RSA"
 	}
-	g.WithLabelValues(curveName, pq).Set(1)
+	emit := func(name string) {
+		g := gaugeVec(name, "The key exchange mechanism used for the TLS connection", []string{"key_exchange", "post_quantum"})
+		registry.MustRegister(g)
+		g.WithLabelValues(curveName, pq).Set(1)
+	}
+	if opts.V2() {
+		emit("tls_key_exchange")
+	}
+	if opts.V3() {
+		emit("tls_key_exchange_info")
+	}
 	return nil
 }
 
-func collectCipherMetrics(cipherSuite uint16, registry *prometheus.Registry) error {
-	g := prometheus.NewGaugeVec(
-		prometheus.GaugeOpts{
-			Name: prometheus.BuildFQName(namespace, "", "tls_cipher_suite"),
-			Help: "The cipher suite negotiated for the TLS connection",
-		},
-		[]string{"cipher_suite", "insecure"},
-	)
-	registry.MustRegister(g)
+func collectCipherMetrics(cipherSuite uint16, registry *prometheus.Registry, opts config.Metrics) error {
 	insecure := "false"
 	for _, s := range tls.InsecureCipherSuites() {
 		if s.ID == cipherSuite {
@@ -88,7 +96,17 @@ func collectCipherMetrics(cipherSuite uint16, registry *prometheus.Registry) err
 			break
 		}
 	}
-	g.WithLabelValues(tls.CipherSuiteName(cipherSuite), insecure).Set(1)
+	emit := func(name string) {
+		g := gaugeVec(name, "The cipher suite negotiated for the TLS connection", []string{"cipher_suite", "insecure"})
+		registry.MustRegister(g)
+		g.WithLabelValues(tls.CipherSuiteName(cipherSuite), insecure).Set(1)
+	}
+	if opts.V2() {
+		emit("tls_cipher_suite")
+	}
+	if opts.V3() {
+		emit("tls_cipher_suite_info")
+	}
 	return nil
 }
 
@@ -123,102 +141,78 @@ func collectTLSVersionMetrics(version uint16, registry *prometheus.Registry) err
 	return nil
 }
 
-func collectCertificateMetrics(certs []*x509.Certificate, registry *prometheus.Registry) error {
-	var (
-		notAfter = prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: prometheus.BuildFQName(namespace, "", "cert_not_after"),
-				Help: "NotAfter expressed as a Unix Epoch Time",
-			},
-			[]string{"serial_no", "issuer_cn", "cn", "dnsnames", "ips", "emails", "ou"},
-		)
-		notBefore = prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: prometheus.BuildFQName(namespace, "", "cert_not_before"),
-				Help: "NotBefore expressed as a Unix Epoch Time",
-			},
-			[]string{"serial_no", "issuer_cn", "cn", "dnsnames", "ips", "emails", "ou"},
-		)
-	)
-	registry.MustRegister(notAfter, notBefore)
-
-	certs = uniq(certs)
-
-	if len(certs) == 0 {
-		return fmt.Errorf("No certificates found")
+func collectCertificateMetrics(certs []*x509.Certificate, registry *prometheus.Registry, opts config.Metrics, source string) error {
+	inv, err := newInventory(registry, opts, source, nil, nil)
+	if err != nil {
+		return err
 	}
+	inv.add(certs, nil, nil)
+	return inv.finish(true)
+}
 
-	for _, cert := range certs {
-		labels := labelValues(cert)
-
-		if !cert.NotAfter.IsZero() {
-			notAfter.WithLabelValues(labels...).Set(float64(cert.NotAfter.Unix()))
-		}
-
-		if !cert.NotBefore.IsZero() {
-			notBefore.WithLabelValues(labels...).Set(float64(cert.NotBefore.Unix()))
+func earliestExpiry(chain []*x509.Certificate) time.Time {
+	var first time.Time
+	for _, cert := range chain {
+		if !cert.NotAfter.IsZero() && (first.IsZero() || cert.NotAfter.Before(first)) {
+			first = cert.NotAfter
 		}
 	}
+	return first
+}
 
+func collectVerifiedChainMetrics(chains [][]*x509.Certificate, reg *prometheus.Registry, opts config.Metrics, source string) error {
+	if len(chains) == 0 {
+		return nil
+	}
+	sort.SliceStable(chains, func(i, j int) bool { return earliestExpiry(chains[i]).After(earliestExpiry(chains[j])) })
+	if opts.V2() {
+		labels := append([]string{"chain_no"}, config.LegacyCertificateLabels()...)
+		dates := validityMetrics{
+			after:  gaugeVec("verified_cert_not_after", "NotAfter expressed as a Unix Epoch Time", labels),
+			before: gaugeVec("verified_cert_not_before", "NotBefore expressed as a Unix Epoch Time", labels),
+		}
+		reg.MustRegister(dates.after, dates.before)
+		for i, chain := range chains {
+			for _, c := range uniq(chain) {
+				dates.set(c, append([]string{strconv.Itoa(i)}, labelValues(c)...))
+			}
+		}
+	}
+	if opts.V3() {
+		gauge(reg, "chain_verified", "Whether TLS certificate verification succeeded.", 1)
+		dates := validity("chain_certificate", []string{"source", "chain_index", "position", "fingerprint_sha256"})
+		length := gaugeVec("chain_length", "Number of certificates in the verified path.", []string{"chain_index"})
+		expiry := gaugeVec("chain_earliest_expiry_timestamp_seconds", "Earliest expiry in the verified path in Unix seconds.", []string{"chain_index"})
+		reg.MustRegister(dates.after, dates.before, length, expiry)
+		for i, chain := range chains {
+			index := strconv.Itoa(i)
+			length.WithLabelValues(index).Set(float64(len(chain)))
+			if t := earliestExpiry(chain); !t.IsZero() {
+				expiry.WithLabelValues(index).Set(float64(t.Unix()))
+			}
+			for j, c := range chain {
+				dates.set(c, []string{source, index, strconv.Itoa(j), fmt.Sprintf("%x", sha256.Sum256(c.Raw))})
+			}
+		}
+	}
 	return nil
 }
 
-func collectVerifiedChainMetrics(verifiedChains [][]*x509.Certificate, registry *prometheus.Registry) error {
-	var (
-		verifiedNotAfter = prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: prometheus.BuildFQName(namespace, "", "verified_cert_not_after"),
-				Help: "NotAfter expressed as a Unix Epoch Time",
-			},
-			[]string{"chain_no", "serial_no", "issuer_cn", "cn", "dnsnames", "ips", "emails", "ou"},
-		)
-		verifiedNotBefore = prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: prometheus.BuildFQName(namespace, "", "verified_cert_not_before"),
-				Help: "NotBefore expressed as a Unix Epoch Time",
-			},
-			[]string{"chain_no", "serial_no", "issuer_cn", "cn", "dnsnames", "ips", "emails", "ou"},
-		)
-	)
-	registry.MustRegister(verifiedNotAfter, verifiedNotBefore)
-
-	sort.Slice(verifiedChains, func(i, j int) bool {
-		iExpiry := time.Time{}
-		for _, cert := range verifiedChains[i] {
-			if (iExpiry.IsZero() || cert.NotAfter.Before(iExpiry)) && !cert.NotAfter.IsZero() {
-				iExpiry = cert.NotAfter
-			}
-		}
-		jExpiry := time.Time{}
-		for _, cert := range verifiedChains[j] {
-			if (jExpiry.IsZero() || cert.NotAfter.Before(jExpiry)) && !cert.NotAfter.IsZero() {
-				jExpiry = cert.NotAfter
-			}
-		}
-
-		return iExpiry.After(jExpiry)
-	})
-
-	for i, chain := range verifiedChains {
-		chain = uniq(chain)
-		for _, cert := range chain {
-			chainNo := strconv.Itoa(i)
-			labels := append([]string{chainNo}, labelValues(cert)...)
-
-			if !cert.NotAfter.IsZero() {
-				verifiedNotAfter.WithLabelValues(labels...).Set(float64(cert.NotAfter.Unix()))
-			}
-
-			if !cert.NotBefore.IsZero() {
-				verifiedNotBefore.WithLabelValues(labels...).Set(float64(cert.NotBefore.Unix()))
-			}
+func collectOCSPMetrics(ocspResponse []byte, registry *prometheus.Registry, opts config.Metrics) error {
+	var resp *ocsp.Response
+	var err error
+	if len(ocspResponse) > 0 {
+		resp, err = ocsp.ParseResponse(ocspResponse, nil)
+	}
+	if opts.V3() {
+		gauge(registry, "ocsp_stapled", "Whether the server sent a stapled OCSP response.", boolValue(len(ocspResponse) > 0))
+		if err == nil && resp != nil {
+			emitOCSP(registry, "stapled", resp)
 		}
 	}
-
-	return nil
-}
-
-func collectOCSPMetrics(ocspResponse []byte, registry *prometheus.Registry) error {
+	if !opts.V2() {
+		return err
+	}
 	var (
 		ocspStapled = prometheus.NewGauge(
 			prometheus.GaugeOpts{
@@ -270,7 +264,6 @@ func collectOCSPMetrics(ocspResponse []byte, registry *prometheus.Registry) erro
 		return nil
 	}
 
-	resp, err := ocsp.ParseResponse(ocspResponse, nil)
 	if err != nil {
 		return err
 	}
@@ -285,29 +278,16 @@ func collectOCSPMetrics(ocspResponse []byte, registry *prometheus.Registry) erro
 	return nil
 }
 
-func collectFileMetrics(logger *slog.Logger, files []string, registry *prometheus.Registry) error {
-	var (
-		totalCerts   []*x509.Certificate
-		fileNotAfter = prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: prometheus.BuildFQName(namespace, "", "file_cert_not_after"),
-				Help: "NotAfter expressed as a Unix Epoch Time for a certificate found in a file",
-			},
-			[]string{"file", "serial_no", "issuer_cn", "cn", "dnsnames", "ips", "emails", "ou"},
-		)
-		fileNotBefore = prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: prometheus.BuildFQName(namespace, "", "file_cert_not_before"),
-				Help: "NotBefore expressed as a Unix Epoch Time for a certificate found in a file",
-			},
-			[]string{"file", "serial_no", "issuer_cn", "cn", "dnsnames", "ips", "emails", "ou"},
-		)
-	)
-	registry.MustRegister(fileNotAfter, fileNotBefore)
-
+func collectFileMetrics(logger *slog.Logger, files []string, registry *prometheus.Registry, opts config.Metrics) error {
+	complete := true
+	inv, err := newInventory(registry, opts, "file", []string{"file"}, nil)
+	if err != nil {
+		return err
+	}
 	for _, f := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {
+			complete = false
 			logger.Debug(fmt.Sprintf("Error reading file %s: %s", f, err))
 			continue
 		}
@@ -315,49 +295,17 @@ func collectFileMetrics(logger *slog.Logger, files []string, registry *prometheu
 		if err != nil {
 			return err
 		}
-		totalCerts = append(totalCerts, certs...)
-		for _, cert := range certs {
-			labels := append([]string{f}, labelValues(cert)...)
-
-			if !cert.NotAfter.IsZero() {
-				fileNotAfter.WithLabelValues(labels...).Set(float64(cert.NotAfter.Unix()))
-			}
-
-			if !cert.NotBefore.IsZero() {
-				fileNotBefore.WithLabelValues(labels...).Set(float64(cert.NotBefore.Unix()))
-			}
-		}
+		inv.add(certs, []string{f}, nil)
 	}
-
-	if len(totalCerts) == 0 {
-		return fmt.Errorf("No certificates found")
-	}
-
-	return nil
+	return inv.finish(complete)
 }
 
-func collectKeystoreMetrics(logger *slog.Logger, files []string, registry *prometheus.Registry, password string) error {
-	var (
-		totalCerts []*x509.Certificate
-		loadErrors []error
-
-		keystoreNotAfter = prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: prometheus.BuildFQName(namespace, "", "keystore_cert_not_after"),
-				Help: "NotAfter expressed as a Unix Epoch Time for a certificate found in a Java KeyStore (JKS) or PKCS12 file",
-			},
-			[]string{"file", "serial_no", "issuer_cn", "cn", "dnsnames", "ips", "emails", "ou"},
-		)
-		keystoreNotBefore = prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: prometheus.BuildFQName(namespace, "", "keystore_cert_not_before"),
-				Help: "NotBefore expressed as a Unix Epoch Time for a certificate found in a Java KeyStore (JKS) or PKCS12 file",
-			},
-			[]string{"file", "serial_no", "issuer_cn", "cn", "dnsnames", "ips", "emails", "ou"},
-		)
-	)
-	registry.MustRegister(keystoreNotAfter, keystoreNotBefore)
-
+func collectKeystoreMetrics(logger *slog.Logger, files []string, registry *prometheus.Registry, password string, opts config.Metrics) error {
+	var loadErrors []error
+	inv, err := newInventory(registry, opts, "keystore", []string{"file"}, nil)
+	if err != nil {
+		return err
+	}
 	for _, f := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {
@@ -369,71 +317,33 @@ func collectKeystoreMetrics(logger *slog.Logger, files []string, registry *prome
 			loadErrors = append(loadErrors, fmt.Errorf("loading keystore file %q: %w", f, err))
 			continue
 		}
-		// A single keystore can hold the same certificate under several aliases
-		// (or as both a trusted entry and part of a key entry's chain), which
-		// would otherwise collide on identical metric labels.
-		certs = uniq(certs)
-		totalCerts = append(totalCerts, certs...)
-		for _, cert := range certs {
-			labels := append([]string{f}, labelValues(cert)...)
-
-			if !cert.NotAfter.IsZero() {
-				keystoreNotAfter.WithLabelValues(labels...).Set(float64(cert.NotAfter.Unix()))
-			}
-
-			if !cert.NotBefore.IsZero() {
-				keystoreNotBefore.WithLabelValues(labels...).Set(float64(cert.NotBefore.Unix()))
-			}
-		}
+		inv.add(certs, []string{f}, nil)
 	}
-
-	if len(totalCerts) == 0 {
-		if len(loadErrors) > 0 {
-			return fmt.Errorf("loading keystore files: %w", errors.Join(loadErrors...))
-		}
-		return errors.New("keystore contains no usable entries")
+	if inv.count == 0 && len(loadErrors) > 0 {
+		return fmt.Errorf("loading keystore files: %w", errors.Join(loadErrors...))
 	}
 
 	for _, err := range loadErrors {
 		logger.Debug("Skipping keystore file", "err", err)
 	}
 
-	return nil
+	return inv.finish(len(loadErrors) == 0)
 }
 
-func collectKubernetesSecretMetrics(secrets []kubernetesSecret, secretLabels config.SecretLabels, registry *prometheus.Registry) error {
+func collectKubernetesSecretMetrics(secrets []kubernetesSecret, secretLabels config.SecretLabels, registry *prometheus.Registry, opts config.Metrics) error {
 	labelKeys := make([]string, 0, len(secretLabels))
 	for key := range secretLabels {
 		labelKeys = append(labelKeys, key)
 	}
 	sort.Strings(labelKeys)
-	labelNames := config.KubernetesCertificateLabels()
+	var labelNames []string
 	for _, key := range labelKeys {
 		labelNames = append(labelNames, secretLabels[key])
 	}
-	var (
-		totalCerts         []*x509.Certificate
-		kubernetesNotAfter = prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: prometheus.BuildFQName(namespace, "", "kubernetes_cert_not_after"),
-				Help: "NotAfter expressed as a Unix Epoch Time for a certificate found in a kubernetes secret",
-			},
-			labelNames,
-		)
-		kubernetesNotBefore = prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: prometheus.BuildFQName(namespace, "", "kubernetes_cert_not_before"),
-				Help: "NotBefore expressed as a Unix Epoch Time for a certificate found in a kubernetes secret",
-			},
-			labelNames,
-		)
-	)
-	for _, metric := range []*prometheus.GaugeVec{kubernetesNotAfter, kubernetesNotBefore} {
-		if err := registry.Register(metric); err != nil {
-			return err
-		}
+	inv, err := newInventory(registry, opts, "kubernetes", []string{"namespace", "secret", "key"}, labelNames)
+	if err != nil {
+		return err
 	}
-
 	for _, secret := range secrets {
 		for _, key := range []string{"tls.crt", "ca.crt"} {
 			data := secret.Data[key]
@@ -444,54 +354,21 @@ func collectKubernetesSecretMetrics(secrets []kubernetesSecret, secretLabels con
 			if err != nil {
 				return err
 			}
-			totalCerts = append(totalCerts, certs...)
-			for _, cert := range certs {
-				labels := append(
-					[]string{secret.Metadata.Namespace, secret.Metadata.Name, key},
-					labelValues(cert)...,
-				)
-				for _, labelKey := range labelKeys {
-					labels = append(labels, secret.Metadata.Labels[labelKey])
-				}
-
-				if !cert.NotAfter.IsZero() {
-					kubernetesNotAfter.WithLabelValues(labels...).Set(float64(cert.NotAfter.Unix()))
-				}
-
-				if !cert.NotBefore.IsZero() {
-					kubernetesNotBefore.WithLabelValues(labels...).Set(float64(cert.NotBefore.Unix()))
-				}
+			var extra []string
+			for _, k := range labelKeys {
+				extra = append(extra, secret.Metadata.Labels[k])
 			}
+			inv.add(certs, []string{secret.Metadata.Namespace, secret.Metadata.Name, key}, extra)
 		}
 	}
-
-	if len(totalCerts) == 0 {
-		return fmt.Errorf("No certificates found")
-	}
-
-	return nil
+	return inv.finish(true)
 }
 
-func collectKubeconfigMetrics(logger *slog.Logger, kubeconfig KubeConfig, registry *prometheus.Registry) error {
-	var (
-		totalCerts         []*x509.Certificate
-		kubeconfigNotAfter = prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: prometheus.BuildFQName(namespace, "kubeconfig", "cert_not_after"),
-				Help: "NotAfter expressed as a Unix Epoch Time for a certificate found in a kubeconfig",
-			},
-			[]string{"kubeconfig", "name", "type", "serial_no", "issuer_cn", "cn", "dnsnames", "ips", "emails", "ou"},
-		)
-		kubeconfigNotBefore = prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: prometheus.BuildFQName(namespace, "kubeconfig", "cert_not_before"),
-				Help: "NotBefore expressed as a Unix Epoch Time for a certificate found in a kubeconfig",
-			},
-			[]string{"kubeconfig", "name", "type", "serial_no", "issuer_cn", "cn", "dnsnames", "ips", "emails", "ou"},
-		)
-	)
-	registry.MustRegister(kubeconfigNotAfter, kubeconfigNotBefore)
-
+func collectKubeconfigMetrics(logger *slog.Logger, kubeconfig KubeConfig, registry *prometheus.Registry, opts config.Metrics) error {
+	inv, err := newInventory(registry, opts, "kubeconfig", []string{"kubeconfig", "name", "type"}, nil)
+	if err != nil {
+		return err
+	}
 	for _, c := range kubeconfig.Clusters {
 		var data []byte
 		var err error
@@ -514,20 +391,8 @@ func collectKubeconfigMetrics(logger *slog.Logger, kubeconfig KubeConfig, regist
 		if err != nil {
 			return err
 		}
-		totalCerts = append(totalCerts, certs...)
-		for _, cert := range certs {
-			labels := append([]string{kubeconfig.Path, c.Name, "cluster"}, labelValues(cert)...)
-
-			if !cert.NotAfter.IsZero() {
-				kubeconfigNotAfter.WithLabelValues(labels...).Set(float64(cert.NotAfter.Unix()))
-			}
-
-			if !cert.NotBefore.IsZero() {
-				kubeconfigNotBefore.WithLabelValues(labels...).Set(float64(cert.NotBefore.Unix()))
-			}
-		}
+		inv.add(certs, []string{kubeconfig.Path, c.Name, "cluster"}, nil)
 	}
-
 	for _, u := range kubeconfig.Users {
 		var data []byte
 		var err error
@@ -550,25 +415,9 @@ func collectKubeconfigMetrics(logger *slog.Logger, kubeconfig KubeConfig, regist
 		if err != nil {
 			return err
 		}
-		totalCerts = append(totalCerts, certs...)
-		for _, cert := range certs {
-			labels := append([]string{kubeconfig.Path, u.Name, "user"}, labelValues(cert)...)
-
-			if !cert.NotAfter.IsZero() {
-				kubeconfigNotAfter.WithLabelValues(labels...).Set(float64(cert.NotAfter.Unix()))
-			}
-
-			if !cert.NotBefore.IsZero() {
-				kubeconfigNotBefore.WithLabelValues(labels...).Set(float64(cert.NotBefore.Unix()))
-			}
-		}
+		inv.add(certs, []string{kubeconfig.Path, u.Name, "user"}, nil)
 	}
-
-	if len(totalCerts) == 0 {
-		return fmt.Errorf("No certificates found")
-	}
-
-	return nil
+	return inv.finish(true)
 }
 
 func labelValues(cert *x509.Certificate) []string {

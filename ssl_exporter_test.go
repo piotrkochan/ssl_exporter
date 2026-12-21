@@ -474,3 +474,40 @@ func TestProbeReportsTimeoutBeforeScrapeEnds(t *testing.T) {
 		}
 	})
 }
+
+func TestProbeMetricsFormat(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer server.Close()
+	for _, format := range []string{"", "v2", "both", "v3"} {
+		t.Run(format, func(t *testing.T) {
+			m := config.Module{Prober: "https", Metrics: config.Metrics{Format: format}, TLSConfig: config.TLSConfig{InsecureSkipVerify: true}}
+			cfg := &config.Config{Modules: map[string]config.Module{"m": m}}
+			rr, err := probe(server.URL, "m", cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := rr.Body.String()
+			v3 := format == "v3" || format == "both"
+			v2 := format != "v3"
+			for sample, want := range map[string]bool{
+				"ssl_probe_success 1": true, "ssl_probe_timeout_seconds 10": v3,
+				"ssl_prober{": v2, "ssl_probe_info{": v3,
+				"ssl_cert_not_after{": v2, "ssl_certificate_not_after_timestamp_seconds{": v3,
+				"ssl_tls_cipher_suite{": v2, "ssl_tls_cipher_suite_info{": v3,
+				"ssl_tls_key_exchange{": v2, "ssl_tls_key_exchange_info{": v3,
+				"ssl_chain_verified ": false, "ssl_ocsp_status{": false,
+			} {
+				if strings.Contains(body, "\n"+sample) != want {
+					t.Fatalf("want %q present=%v in %s", sample, want, body)
+				}
+			}
+		})
+	}
+	rr, err := probe(server.URL, "m", &config.Config{Modules: map[string]config.Module{"m": {Prober: "https", Metrics: config.Metrics{Format: "v3"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rr.Body.String(), "ssl_chain_verified 0") || !strings.Contains(rr.Body.String(), "ssl_probe_success 0") {
+		t.Fatal(rr.Body.String())
+	}
+}

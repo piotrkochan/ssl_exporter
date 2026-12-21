@@ -3,9 +3,11 @@ package prober
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"strconv"
 	"sync"
 	"time"
 
@@ -124,7 +126,7 @@ func ProbeTLSCipher(ctx context.Context, logger *slog.Logger, target string, mod
 	results, kxResults, ok := cipherCacheGet(cacheKey)
 	if ok {
 		logger.Debug("tls_cipher cache hit", "key", cacheKey)
-		return emitTLSCipherMetrics(ciphers, testTLS13, results, kxResults, kxGroups, registry)
+		return emitTLSCipherMetrics(ciphers, testTLS13, results, kxResults, kxGroups, registry, module.Metrics)
 	}
 
 	type sfPayload struct {
@@ -154,7 +156,7 @@ func ProbeTLSCipher(ctx context.Context, logger *slog.Logger, target string, mod
 	}
 
 	p := v.(*sfPayload)
-	return emitTLSCipherMetrics(ciphers, testTLS13, p.results, p.kxResults, kxGroups, registry)
+	return emitTLSCipherMetrics(ciphers, testTLS13, p.results, p.kxResults, kxGroups, registry, module.Metrics)
 }
 
 func buildCipherList(cipherSet string) []cipherEntry {
@@ -243,14 +245,16 @@ func runTLSCipherProbe(ctx context.Context, host, port, serverName string, ciphe
 	kxResults := make(map[tls.CurveID]bool, len(kxGroups))
 	var mu sync.Mutex
 
-	g, ctx := errgroup.WithContext(ctx)
+	var g errgroup.Group
 
 	for _, c := range ciphers {
 		c := c
 		g.Go(func() error {
-			ok := testCipherSuite(ctx, host, port, serverName, c.id)
+			ok, known := testCipherSuite(ctx, host, port, serverName, c.id)
 			mu.Lock()
-			results[c.id] = ok
+			if known {
+				results[c.id] = ok
+			}
 			mu.Unlock()
 			return nil
 		})
@@ -271,22 +275,40 @@ func runTLSCipherProbe(ctx context.Context, host, port, serverName string, ciphe
 	for _, kx := range kxGroups {
 		kx := kx
 		g.Go(func() error {
-			ok := testKeyExchangeGroup(ctx, host, port, serverName, kx.id)
+			ok, known := testKeyExchangeGroup(ctx, host, port, serverName, kx.id)
 			mu.Lock()
-			kxResults[kx.id] = ok
+			if known {
+				kxResults[kx.id] = ok
+			}
 			mu.Unlock()
 			return nil
 		})
 	}
 
-	return results, kxResults, g.Wait()
+	if err := g.Wait(); err != nil {
+		return nil, nil, err
+	}
+	// A timed-out handshake says nothing about support. Do not cache partial results.
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	return results, kxResults, nil
+}
+
+// Only a TLS rejection gives us a negative result. A transport error is inconclusive.
+func handshakeResult(err error) (supported, known bool) {
+	if err == nil {
+		return true, true
+	}
+	var remote *net.OpError
+	return false, errors.As(err, &remote) && remote.Op == "remote error"
 }
 
 // testCipherSuite attempts a TLS 1.0–1.2 handshake advertising only the given
 // cipher suite. MinVersion is TLS 1.0 so we detect suites that are only
 // negotiable on older protocol versions. InsecureSkipVerify is intentional:
 // we are testing cipher support, not certificate validity.
-func testCipherSuite(ctx context.Context, host, port, serverName string, id uint16) bool {
+func testCipherSuite(ctx context.Context, host, port, serverName string, id uint16) (supported, known bool) {
 	cfg := &tls.Config{
 		ServerName:         serverName,
 		CipherSuites:       []uint16{id},
@@ -297,11 +319,11 @@ func testCipherSuite(ctx context.Context, host, port, serverName string, id uint
 	dialer := &net.Dialer{}
 	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, port))
 	if err != nil {
-		return false
+		return false, false
 	}
 	tlsConn := tls.Client(conn, cfg)
 	defer tlsConn.Close()
-	return tlsConn.HandshakeContext(ctx) == nil
+	return handshakeResult(tlsConn.HandshakeContext(ctx))
 }
 
 // testTLS13Support attempts a TLS 1.3-only handshake and returns the cipher
@@ -329,7 +351,7 @@ func testTLS13Support(ctx context.Context, host, port, serverName string) uint16
 // testKeyExchangeGroup attempts a TLS 1.3 handshake advertising only the given
 // key exchange group. InsecureSkipVerify is intentional: we are testing key
 // exchange support, not certificate validity.
-func testKeyExchangeGroup(ctx context.Context, host, port, serverName string, group tls.CurveID) bool {
+func testKeyExchangeGroup(ctx context.Context, host, port, serverName string, group tls.CurveID) (supported, known bool) {
 	cfg := &tls.Config{
 		ServerName:         serverName,
 		CurvePreferences:   []tls.CurveID{group},
@@ -339,14 +361,45 @@ func testKeyExchangeGroup(ctx context.Context, host, port, serverName string, gr
 	dialer := &net.Dialer{}
 	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, port))
 	if err != nil {
-		return false
+		return false, false
 	}
 	tlsConn := tls.Client(conn, cfg)
 	defer tlsConn.Close()
-	return tlsConn.HandshakeContext(ctx) == nil
+	return handshakeResult(tlsConn.HandshakeContext(ctx))
 }
 
-func emitTLSCipherMetrics(ciphers []cipherEntry, testTLS13 bool, results map[uint16]bool, kxResults map[tls.CurveID]bool, kxGroups []keyExchangeEntry, registry *prometheus.Registry) error {
+func emitTLSCipherMetrics(ciphers []cipherEntry, testTLS13 bool, results map[uint16]bool, kxResults map[tls.CurveID]bool, kxGroups []keyExchangeEntry, registry *prometheus.Registry, opts config.Metrics) error {
+	if opts.V3() {
+		labels := []string{"cipher_suite", "insecure"}
+		supported := gaugeVec("tls_cipher_suite_supported", "Whether the server supports this cipher suite.", labels)
+		testable := gaugeVec("tls_cipher_suite_testable", "Whether the client can select this cipher suite individually.", labels)
+		groups := gaugeVec("tls_key_exchange_supported", "Whether the server supports this key exchange group.", []string{"key_exchange", "post_quantum"})
+		registry.MustRegister(supported, testable, groups)
+		for _, c := range ciphers {
+			insecure := strconv.FormatBool(c.insecure)
+			testable.WithLabelValues(c.name, insecure).Set(1)
+			if ok, known := results[c.id]; known {
+				supported.WithLabelValues(c.name, insecure).Set(boolValue(ok))
+			}
+		}
+		if testTLS13 {
+			for _, c := range tls13Ciphers {
+				testable.WithLabelValues(c.name, "false").Set(0)
+				if results[c.id] {
+					supported.WithLabelValues(c.name, "false").Set(1)
+				}
+			}
+		}
+		for _, k := range kxGroups {
+			if ok, known := kxResults[k.id]; known {
+				groups.WithLabelValues(k.name, strconv.FormatBool(k.postQuantum)).Set(boolValue(ok))
+			}
+		}
+	}
+	if !opts.V2() {
+		return nil
+	}
+
 	tls13Supported := false
 	for _, c := range tls13Ciphers {
 		if results[c.id] {

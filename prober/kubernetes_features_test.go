@@ -167,7 +167,7 @@ func TestKubernetesNamespaceForbidden(t *testing.T) {
 
 func TestKubernetesSecretLabelCollision(t *testing.T) {
 	labels := config.SecretLabels{"environment": "namespace"}
-	if err := collectKubernetesSecretMetrics(nil, labels, prometheus.NewRegistry()); err == nil {
+	if err := collectKubernetesSecretMetrics(nil, labels, prometheus.NewRegistry(), config.Metrics{}); err == nil {
 		t.Fatal("expected a registration error for a duplicate namespace label")
 	}
 }

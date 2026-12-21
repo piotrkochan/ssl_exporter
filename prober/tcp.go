@@ -18,7 +18,7 @@ import (
 // ProbeTCP performs a tcp probe
 func ProbeTCP(ctx context.Context, logger *slog.Logger, target string, module config.Module, registry *prometheus.Registry) error {
 	ocspSource := module.OCSP.SourceOrDefault()
-	tlsConfig, err := newTLSConfig(target, registry, &module.TLSConfig, ocspSource)
+	tlsConfig, err := newTLSConfig(target, registry, module, "tcp")
 	if err != nil {
 		return err
 	}
@@ -46,11 +46,12 @@ func ProbeTCP(ctx context.Context, logger *slog.Logger, target string, module co
 	defer tlsConn.Close()
 
 	if err := tlsConn.Handshake(); err != nil {
+		recordVerificationFailure(registry, module.Metrics, err)
 		return err
 	}
 
 	if ocspSource.UsesResponder() {
-		collectOCSPResponderMetrics(ctx, tlsConn.ConnectionState(), module.OCSP, registry)
+		collectOCSPResponderMetrics(ctx, tlsConn.ConnectionState(), module.OCSP, registry, module.Metrics)
 	}
 
 	return nil

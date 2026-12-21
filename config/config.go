@@ -76,6 +76,11 @@ func LoadConfig(confFile string) (*Config, error) {
 		return nil, fmt.Errorf("configuration must contain a single YAML document")
 	}
 
+	for name, module := range c.Modules {
+		if err := module.Metrics.validate(module.Kubernetes.SecretLabels); err != nil {
+			return nil, fmt.Errorf("module %q: %w", name, err)
+		}
+	}
 	return c, nil
 }
 
@@ -87,6 +92,7 @@ type Config struct {
 
 // Module configures a prober
 type Module struct {
+	Metrics    Metrics         `yaml:"metrics,omitempty"`
 	Prober     string          `yaml:"prober,omitempty"`
 	Target     string          `yaml:"target,omitempty"`
 	Timeout    time.Duration   `yaml:"timeout,omitempty"`
@@ -263,7 +269,7 @@ func (labels *SecretLabels) UnmarshalYAML(unmarshal func(interface{}) error) err
 
 // KubernetesCertificateLabels returns the built-in labels in metric value order.
 func KubernetesCertificateLabels() []string {
-	return []string{"namespace", "secret", "key", "serial_no", "issuer_cn", "cn", "dnsnames", "ips", "emails", "ou"}
+	return append([]string{"namespace", "secret", "key"}, LegacyCertificateLabels()...)
 }
 
 // Validate checks Secret label keys and their destination metric labels.

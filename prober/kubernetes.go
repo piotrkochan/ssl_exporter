@@ -96,7 +96,7 @@ func probeKubernetes(ctx context.Context, target string, module config.Module, r
 		}
 	}
 
-	return collectKubernetesSecretMetrics(tlsSecrets, module.Kubernetes.SecretLabels, registry)
+	return collectKubernetesSecretMetrics(tlsSecrets, module.Kubernetes.SecretLabels, registry, module.Metrics)
 }
 
 // newKubeClient returns a minimal Kubernetes Secrets client from the supplied
