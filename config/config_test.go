@@ -215,3 +215,25 @@ modules:
 		t.Errorf("connect_timeout = %s, want 2s", kubernetes.Client.ConnectTimeout)
 	}
 }
+
+func TestMetricFormats(t *testing.T) {
+	for _, tc := range []struct {
+		format, mapped string
+		valid          bool
+	}{
+		{"v2", "source", true}, {"both", "source", false}, {"v3", "fingerprint_sha256", false},
+		{"v3", "env", true}, {"both", "subject_cn", false}, {"v4", "app", false},
+	} {
+		t.Run(tc.format+"_"+tc.mapped, func(t *testing.T) {
+			data := fmt.Sprintf("modules:\n  inventory:\n    prober: kubernetes\n    metrics: {format: %s}\n    kubernetes:\n      secret_labels: {environment: %s}\n", tc.format, tc.mapped)
+			path := filepath.Join(t.TempDir(), "config.yml")
+			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadConfig(path)
+			if (err == nil) != tc.valid || (err != nil && !strings.Contains(err.Error(), "inventory")) {
+				t.Fatalf("expected valid=%t, got %v", tc.valid, err)
+			}
+		})
+	}
+}

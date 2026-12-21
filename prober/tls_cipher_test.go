@@ -308,7 +308,7 @@ func TestEmitTLSCipherMetricsMarksTLS13CiphersNotIndividuallyTestableWhenKXWorks
 		tls.X25519MLKEM768: true,
 	}
 
-	if err := emitTLSCipherMetrics(nil, true, results, kxResults, pqcKeyExchangeGroups, registry); err != nil {
+	if err := emitTLSCipherMetrics(nil, true, results, kxResults, pqcKeyExchangeGroups, registry, config.Metrics{}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	mfs, err := registry.Gather()

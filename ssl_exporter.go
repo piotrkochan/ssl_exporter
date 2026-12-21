@@ -49,6 +49,12 @@ func probeTimeout(moduleTimeout time.Duration, header string) (time.Duration, er
 	return timeout, nil
 }
 
+func proberTypeMetric(name, prober string) prometheus.Gauge {
+	g := prometheus.NewGauge(prometheus.GaugeOpts{Name: name, Help: "The prober used by the exporter to connect to the target", ConstLabels: prometheus.Labels{"prober": prober}})
+	g.Set(1)
+	return g
+}
+
 func probeHandler(logger *slog.Logger, w http.ResponseWriter, r *http.Request, conf *config.Config) {
 	moduleName := r.URL.Query().Get("module")
 	if moduleName == "" {
@@ -122,18 +128,17 @@ func probeHandler(logger *slog.Logger, w http.ResponseWriter, r *http.Request, c
 			},
 			[]string{"reason"},
 		)
-		proberType = prometheus.NewGaugeVec(
-			prometheus.GaugeOpts{
-				Name: prometheus.BuildFQName(namespace, "", "prober"),
-				Help: "The prober used by the exporter to connect to the target",
-			},
-			[]string{"prober"},
-		)
 	)
-
 	registry := prometheus.NewRegistry()
-	registry.MustRegister(probeSuccess, probeDuration, probeError, proberType)
-	proberType.WithLabelValues(module.Prober).Set(1)
+	registry.MustRegister(probeSuccess, probeDuration, probeError)
+	if module.Metrics.V2() {
+		registry.MustRegister(proberTypeMetric("ssl_prober", module.Prober))
+	}
+	if module.Metrics.V3() {
+		budget := prometheus.NewGauge(prometheus.GaugeOpts{Name: "ssl_probe_timeout_seconds", Help: "Effective timeout for this probe in seconds."})
+		budget.Set(timeout.Seconds())
+		registry.MustRegister(budget, proberTypeMetric("ssl_probe_info", module.Prober))
+	}
 
 	probeLogger := logger.With("target", target, "prober", module.Prober, "timeout", timeout)
 

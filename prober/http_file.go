@@ -56,5 +56,5 @@ func ProbeHTTPFile(ctx context.Context, logger *slog.Logger, target string, modu
 		return fmt.Errorf("decoding certificates from response body: %w", err)
 	}
 
-	return collectCertificateMetrics(certs, registry)
+	return collectCertificateMetrics(certs, registry, module.Metrics, "http_file")
 }

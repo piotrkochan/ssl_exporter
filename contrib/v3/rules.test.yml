@@ -1,0 +1,34 @@
+rule_files:
+  - ssl_exporter.rules.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'ssl_certificate_not_after_timestamp_seconds{job="a",instance="host",secret="first",fingerprint_sha256="abc"}'
+        values: '60x15'
+      - series: 'ssl_certificate_info{job="a",instance="host",secret="first",fingerprint_sha256="abc",subject_cn="example.org",issuer_cn="CA",serial_number="42",public_key_algorithm="RSA",signature_algorithm="SHA256-RSA"}'
+        values: '1x15'
+      - series: 'ssl_certificate_not_after_timestamp_seconds{job="a",instance="host",secret="second",fingerprint_sha256="abc"}'
+        values: '60x15'
+      - series: 'ssl_certificate_not_after_timestamp_seconds{job="b",instance="host",secret="first",fingerprint_sha256="abc"}'
+        values: '60x15'
+    promql_expr_test:
+      - expr: count(ssl:certificate_expiry_timestamp_seconds)
+        eval_time: 12m
+        exp_samples:
+          - labels: '{}'
+            value: 3
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: SSLCertExpired
+        exp_alerts:
+          - exp_labels: {job: a, instance: host, secret: first, fingerprint_sha256: abc, subject_cn: example.org, issuer_cn: CA, serial_number: "42", severity: critical}
+            exp_annotations:
+              summary: Certificate expired on host
+              description: Certificate example.org for host has expired.
+          - exp_labels: {job: a, instance: host, secret: second, fingerprint_sha256: abc, severity: critical}
+            exp_annotations: &fallback
+              summary: Certificate expired on host
+              description: Certificate abc for host has expired.
+          - exp_labels: {job: b, instance: host, secret: first, fingerprint_sha256: abc, severity: critical}
+            exp_annotations: *fallback

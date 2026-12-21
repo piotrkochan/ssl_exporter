@@ -19,7 +19,7 @@ var userAgent = fmt.Sprintf("SSLExporter/%s", version.Version)
 // ProbeHTTPS performs a https probe
 func ProbeHTTPS(ctx context.Context, logger *slog.Logger, target string, module config.Module, registry *prometheus.Registry) error {
 	ocspSource := module.OCSP.SourceOrDefault()
-	tlsConfig, err := newTLSConfig("", registry, &module.TLSConfig, ocspSource)
+	tlsConfig, err := newTLSConfig("", registry, module, "https")
 	if err != nil {
 		return err
 	}
@@ -62,6 +62,7 @@ func ProbeHTTPS(ctx context.Context, logger *slog.Logger, target string, module 
 	request.Header.Set("User-Agent", userAgent)
 	resp, err := client.Do(request)
 	if err != nil {
+		recordVerificationFailure(registry, module.Metrics, err)
 		return err
 	}
 	defer func() {
@@ -78,7 +79,7 @@ func ProbeHTTPS(ctx context.Context, logger *slog.Logger, target string, module 
 	}
 
 	if ocspSource.UsesResponder() {
-		collectOCSPResponderMetrics(ctx, *resp.TLS, module.OCSP, registry)
+		collectOCSPResponderMetrics(ctx, *resp.TLS, module.OCSP, registry, module.Metrics)
 	}
 
 	return nil

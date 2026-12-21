@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"net"
 
 	"github.com/piotrkochan/ssl_exporter/v2/config"
@@ -12,8 +13,8 @@ import (
 
 // newTLSConfig sets up TLS config and instruments it with a function that
 // collects metrics for the verified chain
-func newTLSConfig(target string, registry *prometheus.Registry, cfg *config.TLSConfig, ocspSource config.OCSPSource) (*tls.Config, error) {
-	tlsConfig, err := config.NewTLSConfig(cfg)
+func newTLSConfig(target string, registry *prometheus.Registry, module config.Module, source string) (*tls.Config, error) {
+	tlsConfig, err := config.NewTLSConfig(&module.TLSConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -27,31 +28,28 @@ func newTLSConfig(target string, registry *prometheus.Registry, cfg *config.TLSC
 	}
 
 	tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
-		return collectConnectionStateMetrics(state, registry, ocspSource)
+		return collectConnectionStateMetrics(state, registry, module.OCSP.SourceOrDefault(), module.Metrics, source)
 	}
 
 	return tlsConfig, nil
 }
 
+// Keep the v2 identity rule for legacy metrics, even in dual output.
 func uniq(certs []*x509.Certificate) []*x509.Certificate {
-	r := []*x509.Certificate{}
-
+	if len(certs) < 2 {
+		return certs
+	}
+	type identity struct{ issuer, serial string }
+	seen := make(map[identity]bool, len(certs))
+	out := make([]*x509.Certificate, 0, len(certs))
 	for _, c := range certs {
-		if !contains(r, c) {
-			r = append(r, c)
+		key := identity{c.Issuer.CommonName, c.SerialNumber.String()}
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, c)
 		}
 	}
-
-	return r
-}
-
-func contains(certs []*x509.Certificate, cert *x509.Certificate) bool {
-	for _, c := range certs {
-		if (c.SerialNumber.String() == cert.SerialNumber.String()) && (c.Issuer.CommonName == cert.Issuer.CommonName) {
-			return true
-		}
-	}
-	return false
+	return out
 }
 
 func decodeCertificates(data []byte) ([]*x509.Certificate, error) {
@@ -62,11 +60,16 @@ func decodeCertificates(data []byte) ([]*x509.Certificate, error) {
 			if err != nil {
 				return certs, err
 			}
-			if !contains(certs, cert) {
-				certs = append(certs, cert)
-			}
+			certs = append(certs, cert)
 		}
 	}
 
 	return certs, nil
+}
+
+func recordVerificationFailure(reg *prometheus.Registry, opts config.Metrics, err error) {
+	var failure *tls.CertificateVerificationError
+	if opts.V3() && errors.As(err, &failure) {
+		gauge(reg, "chain_verified", "Whether TLS certificate verification succeeded.", 0)
+	}
 }

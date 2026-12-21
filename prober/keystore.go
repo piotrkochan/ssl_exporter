@@ -43,7 +43,7 @@ func ProbeKeystore(ctx context.Context, logger *slog.Logger, target string, modu
 		if len(files) == 0 {
 			errCh <- fmt.Errorf("No keystore files found")
 		} else {
-			errCh <- collectKeystoreMetrics(logger, files, registry, password)
+			errCh <- collectKeystoreMetrics(logger, files, registry, password, module.Metrics)
 		}
 	}()
 

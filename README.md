@@ -101,6 +101,10 @@ Note that the TLS and basic authentication settings affect all HTTP endpoints:
 
 ## Metrics
 
+The table below describes the default v2 format. To try the experimental
+[v3 format](contrib/v3/README.md) on one module, set `metrics.format` to
+`v3` or `both`. This changes only the module's `/probe` output.
+
 | Metric                         | Meaning                                                                                                          | Labels                                                                      | Probers    |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | ---------- |
 | ssl_cert_not_after             | The date after which a peer certificate expires. Expressed as a Unix Epoch Time.                                 | serial_no, issuer_cn, cn, dnsnames, ips, emails, ou                         | tcp, https |
@@ -556,6 +560,16 @@ target: <string>
 # whichever comes first. The exporter reserves 10% of the scrape timeout
 # (up to 500 ms) to send the response. If neither timeout is set, it uses 10s.
 [ timeout: <duration> ]
+
+# Select the /probe metric format for this module.
+[ metrics:
+  [ format: <v2 | v3 | both> | default = v2 ]
+  # The following settings apply to v3 output only.
+  [ certificate_info: <boolean> | default = true ]
+  [ certificate_san: <boolean> | default = false ]
+  [ certificate_emails: <boolean> | default = false ]
+  [ certificate_organizational_units: <boolean> | default = false ]
+]
 
 # Configuration for TLS
 [ tls_config: <tls_config> ]

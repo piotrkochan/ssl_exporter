@@ -1,0 +1,118 @@
+groups:
+  - name: ssl_exporter_v3
+    rules:
+      - record: ssl:certificate_expiry_timestamp_seconds
+        expr: |
+          (
+            ssl_certificate_not_after_timestamp_seconds
+            * ignoring(subject_cn, issuer_cn, serial_number, public_key_algorithm, signature_algorithm)
+              group_left(subject_cn, issuer_cn, serial_number)
+              ssl_certificate_info
+          )
+          or ignoring(subject_cn, issuer_cn, serial_number)
+          ssl_certificate_not_after_timestamp_seconds
+
+      - alert: SSLProbeFailed
+        expr: ssl_probe_success == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "SSL probe failed for {{ $labels.instance }}"
+          description: "ssl_exporter has reported ssl_probe_success=0 for {{ $labels.instance }} for more than 5 minutes."
+
+      - alert: SSLExporterDown
+        expr: up{job="ssl"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ssl_exporter is down ({{ $labels.instance }})"
+          description: "Prometheus cannot scrape ssl_exporter at {{ $labels.instance }} (up=0) for more than 5 minutes."
+
+      - alert: SSLCertExpired
+        expr: |
+          (ssl:certificate_expiry_timestamp_seconds - time()) <= 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Certificate expired on {{ $labels.instance }}"
+          description: "Certificate {{ or $labels.subject_cn $labels.fingerprint_sha256 }} for {{ $labels.instance }} has expired."
+
+      - alert: SSLCertExpiringSoon
+        expr: |
+          (
+            (ssl:certificate_expiry_timestamp_seconds - time()) < 86400 * 7
+            and
+            (ssl:certificate_expiry_timestamp_seconds - time()) > 0
+          )
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Certificate expiring soon on {{ $labels.instance }}"
+          description: "Certificate {{ or $labels.subject_cn $labels.fingerprint_sha256 }} for {{ $labels.instance }} expires in {{ $value | humanizeDuration }}."
+
+      - alert: SSLCertRevoked
+        expr: ssl_ocsp_status{status="revoked"} == 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Certificate revoked on {{ $labels.instance }}"
+          description: "The stapled or actively fetched OCSP response for {{ $labels.instance }} reports the certificate as revoked (status=1)."
+
+      - alert: SSLOCSPResponderFailed
+        expr: ssl_ocsp_responder_success == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "OCSP responder check failed for {{ $labels.instance }}"
+          description: "ssl_exporter could not fetch and parse an OCSP response for {{ $labels.instance }} for more than 10 minutes."
+
+      - alert: SSLOCSPStatusUnknown
+        expr: ssl_ocsp_status{status="unknown"} == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "OCSP status unknown for {{ $labels.instance }}"
+          description: "The stapled or actively fetched OCSP response for {{ $labels.instance }} reports an unknown certificate status."
+
+      - alert: SSLOCSPResponseStale
+        expr: ssl_ocsp_next_update_timestamp_seconds < time()
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "OCSP response is stale for {{ $labels.instance }}"
+          description: "The OCSP response for {{ $labels.instance }} is past its nextUpdate timestamp."
+
+      - alert: SSLDeprecatedTLSVersion
+        expr: ssl_tls_version_info{version=~"TLS 1.0|TLS 1.1"} == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Deprecated TLS version on {{ $labels.instance }}"
+          description: "{{ $labels.instance }} negotiated {{ $labels.version }}, which is deprecated."
+
+      - alert: SSLInsecureCipherSuiteNegotiated
+        expr: ssl_tls_cipher_suite_info{insecure="true"} == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Insecure cipher suite negotiated on {{ $labels.instance }}"
+          description: "{{ $labels.instance }} negotiated the insecure cipher suite {{ $labels.cipher_suite }}."
+
+      - alert: SSLInsecureCipherSuiteSupported
+        expr: ssl_tls_cipher_suite_supported{insecure="true"} == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Insecure cipher suite supported on {{ $labels.instance }}"
+          description: "{{ $labels.instance }} accepts the insecure cipher suite {{ $labels.cipher_suite }}."

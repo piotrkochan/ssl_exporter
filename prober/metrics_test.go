@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/piotrkochan/ssl_exporter/v2/config"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"golang.org/x/crypto/ocsp"
@@ -216,7 +217,7 @@ func checkTLSVersionMetrics(version string, registry *prometheus.Registry, t *te
 func TestCollectCipherMetricsSecure(t *testing.T) {
 	registry := prometheus.NewRegistry()
 	suite := tls.CipherSuites()[0]
-	if err := collectCipherMetrics(suite.ID, registry); err != nil {
+	if err := collectCipherMetrics(suite.ID, registry, config.Metrics{}); err != nil {
 		t.Fatal(err)
 	}
 	mfs, _ := registry.Gather()
@@ -230,7 +231,7 @@ func TestCollectCipherMetricsSecure(t *testing.T) {
 func TestCollectCipherMetricsInsecure(t *testing.T) {
 	registry := prometheus.NewRegistry()
 	suite := tls.InsecureCipherSuites()[0]
-	if err := collectCipherMetrics(suite.ID, registry); err != nil {
+	if err := collectCipherMetrics(suite.ID, registry, config.Metrics{}); err != nil {
 		t.Fatal(err)
 	}
 	mfs, _ := registry.Gather()
@@ -243,7 +244,7 @@ func TestCollectCipherMetricsInsecure(t *testing.T) {
 
 func TestCollectKeyExchangeMetricsPQC(t *testing.T) {
 	registry := prometheus.NewRegistry()
-	if err := collectKeyExchangeMetrics(tls.X25519MLKEM768, registry); err != nil {
+	if err := collectKeyExchangeMetrics(tls.X25519MLKEM768, registry, config.Metrics{}); err != nil {
 		t.Fatal(err)
 	}
 	mfs, _ := registry.Gather()
@@ -256,7 +257,7 @@ func TestCollectKeyExchangeMetricsPQC(t *testing.T) {
 
 func TestCollectKeyExchangeMetricsClassical(t *testing.T) {
 	registry := prometheus.NewRegistry()
-	if err := collectKeyExchangeMetrics(tls.X25519, registry); err != nil {
+	if err := collectKeyExchangeMetrics(tls.X25519, registry, config.Metrics{}); err != nil {
 		t.Fatal(err)
 	}
 	mfs, _ := registry.Gather()
@@ -269,7 +270,7 @@ func TestCollectKeyExchangeMetricsClassical(t *testing.T) {
 
 func TestCollectKeyExchangeMetricsRSA(t *testing.T) {
 	registry := prometheus.NewRegistry()
-	if err := collectKeyExchangeMetrics(0, registry); err != nil {
+	if err := collectKeyExchangeMetrics(0, registry, config.Metrics{}); err != nil {
 		t.Fatal(err)
 	}
 	mfs, _ := registry.Gather()

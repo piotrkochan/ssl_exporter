@@ -47,7 +47,7 @@ func ProbeKubeconfig(ctx context.Context, logger *slog.Logger, target string, mo
 	if err != nil {
 		return err
 	}
-	err = collectKubeconfigMetrics(logger, *k, registry)
+	err = collectKubeconfigMetrics(logger, *k, registry, module.Metrics)
 	if err != nil {
 		return err
 	}

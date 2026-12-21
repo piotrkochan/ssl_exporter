@@ -25,7 +25,7 @@ func TestCollectOCSPResponderMetricsRevoked(t *testing.T) {
 
 	collectOCSPResponderMetrics(context.Background(), state, config.OCSPProbe{
 		ResponderURL: config.URL{URL: responderURL},
-	}, registry)
+	}, registry, config.Metrics{})
 
 	checkOCSPResponderMetrics(ocspResponse, 1, registry, t)
 }
@@ -46,7 +46,7 @@ func TestCollectOCSPResponderMetricsStatus(t *testing.T) {
 
 			collectOCSPResponderMetrics(context.Background(), state, config.OCSPProbe{
 				ResponderURL: config.URL{URL: responderURL},
-			}, registry)
+			}, registry, config.Metrics{})
 
 			checkOCSPResponderMetrics(ocspResponse, 1, registry, t)
 		})
@@ -58,7 +58,7 @@ func TestCollectOCSPResponderMetricsNoResponderURL(t *testing.T) {
 	state.PeerCertificates[0].OCSPServer = nil
 	registry := prometheus.NewRegistry()
 
-	collectOCSPResponderMetrics(context.Background(), state, config.OCSPProbe{}, registry)
+	collectOCSPResponderMetrics(context.Background(), state, config.OCSPProbe{}, registry, config.Metrics{})
 
 	checkOCSPResponderMetrics(nil, 0, registry, t)
 }
@@ -67,7 +67,7 @@ func TestCollectConnectionStateMetricsOCSPResponderSourceSkipsTLSOCSPMetrics(t *
 	state, _, _ := testOCSPResponderState(t, ocsp.Good)
 	registry := prometheus.NewRegistry()
 
-	if err := collectConnectionStateMetrics(state, registry, config.OCSPSourceResponder); err != nil {
+	if err := collectConnectionStateMetrics(state, registry, config.OCSPSourceResponder, config.Metrics{}, "tcp"); err != nil {
 		t.Fatalf("unexpected error: %s", err)
 	}
 

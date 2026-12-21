@@ -22,14 +22,16 @@ const (
 	maxOCSPResponderBodySize    = 1 << 20
 )
 
-func collectOCSPResponderMetrics(ctx context.Context, state tls.ConnectionState, cfg config.OCSPProbe, registry *prometheus.Registry) {
+func collectOCSPResponderMetrics(ctx context.Context, state tls.ConnectionState, cfg config.OCSPProbe, registry *prometheus.Registry, opts config.Metrics) {
+	resp, err := fetchOCSPResponderResponse(ctx, state, cfg)
+	gauge(registry, "ocsp_responder_success", "If the OCSP responder request completed and returned a parseable response", boolValue(err == nil))
+	if err == nil && opts.V3() {
+		emitOCSP(registry, "responder", resp)
+	}
+	if !opts.V2() {
+		return
+	}
 	var (
-		success = prometheus.NewGauge(
-			prometheus.GaugeOpts{
-				Name: prometheus.BuildFQName(namespace, "ocsp_responder", "success"),
-				Help: "If the OCSP responder request completed and returned a parseable response",
-			},
-		)
 		status = prometheus.NewGauge(
 			prometheus.GaugeOpts{
 				Name: prometheus.BuildFQName(namespace, "ocsp_responder", "status"),
@@ -61,14 +63,12 @@ func collectOCSPResponderMetrics(ctx context.Context, state tls.ConnectionState,
 			},
 		)
 	)
-	registry.MustRegister(success, status, producedAt, thisUpdate, nextUpdate, revokedAt)
+	registry.MustRegister(status, producedAt, thisUpdate, nextUpdate, revokedAt)
 
-	resp, err := fetchOCSPResponderResponse(ctx, state, cfg)
 	if err != nil {
 		return
 	}
 
-	success.Set(1)
 	status.Set(float64(resp.Status))
 	producedAt.Set(float64(resp.ProducedAt.Unix()))
 	thisUpdate.Set(float64(resp.ThisUpdate.Unix()))
@@ -173,5 +173,22 @@ func validateOCSPResponderURL(u *url.URL) (*url.URL, error) {
 		return u, nil
 	default:
 		return nil, fmt.Errorf("unsupported OCSP responder URL scheme %q", u.Scheme)
+	}
+}
+
+func emitOCSP(reg *prometheus.Registry, source string, resp *ocsp.Response) {
+	r := prometheus.WrapRegistererWith(prometheus.Labels{"source": source}, reg)
+	status := gaugeVec("ocsp_status", "Certificate status in the OCSP response.", []string{"status"})
+	r.MustRegister(status)
+	for code, label := range map[int]string{ocsp.Good: "good", ocsp.Unknown: "unknown", ocsp.Revoked: "revoked"} {
+		status.WithLabelValues(label).Set(boolValue(resp.Status == code))
+	}
+	for field, t := range map[string]time.Time{"this_update": resp.ThisUpdate, "next_update": resp.NextUpdate, "produced_at": resp.ProducedAt, "revoked_at": resp.RevokedAt} {
+		if t.IsZero() {
+			continue
+		}
+		g := prometheus.NewGauge(prometheus.GaugeOpts{Name: "ssl_ocsp_" + field + "_timestamp_seconds", Help: "OCSP " + field + " as a Unix timestamp in seconds."})
+		g.Set(float64(t.Unix()))
+		r.MustRegister(g)
 	}
 }
